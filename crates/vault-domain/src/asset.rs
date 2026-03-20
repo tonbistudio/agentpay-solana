@@ -22,6 +22,7 @@ impl AssetId {
                 match s {
                     "USD1ttGY1N17NEEHLmELoaybftRBUSErhqYiQzvEmuB" => "USD1".to_string(),
                     "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v" => "USDC".to_string(),
+                    "GMvCfcZg8YvkkQmwDaAzCtHDrrEtgE74nQpQ7xNabonk" => "1".to_string(),
                     _ => s.to_string(),
                 }
             }
@@ -35,6 +36,7 @@ impl AssetId {
             AssetId::SplToken(mint) => match mint.as_str() {
                 "USD1ttGY1N17NEEHLmELoaybftRBUSErhqYiQzvEmuB" => Some(6),
                 "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v" => Some(6),
+                "GMvCfcZg8YvkkQmwDaAzCtHDrrEtgE74nQpQ7xNabonk" => Some(6),
                 _ => None,
             },
         }

@@ -40,6 +40,12 @@ export const BUILTIN_TOKENS: SplTokenProfile[] = [
 		decimals: 6,
 	},
 	{
+		key: "1",
+		name: "1",
+		mint: "GMvCfcZg8YvkkQmwDaAzCtHDrrEtgE74nQpQ7xNabonk",
+		decimals: 6,
+	},
+	{
 		key: "sol",
 		name: "SOL",
 		mint: "native",

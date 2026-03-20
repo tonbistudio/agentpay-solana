@@ -32,16 +32,20 @@ describe("config", () => {
 		assert.equal(devnet.rpcUrl, "https://api.devnet.solana.com");
 	});
 
-	it("builtin tokens include SOL, USD1, USDC", () => {
-		assert.equal(BUILTIN_TOKENS.length, 3);
+	it("builtin tokens include SOL, USD1, USDC, 1", () => {
+		assert.equal(BUILTIN_TOKENS.length, 4);
 		const sol = BUILTIN_TOKENS.find((t) => t.key === "sol");
 		const usd1 = BUILTIN_TOKENS.find((t) => t.key === "usd1");
 		const usdc = BUILTIN_TOKENS.find((t) => t.key === "usdc");
+		const one = BUILTIN_TOKENS.find((t) => t.key === "1");
 		assert.ok(sol);
 		assert.ok(usd1);
 		assert.ok(usdc);
+		assert.ok(one);
 		assert.equal(sol!.decimals, 9);
 		assert.equal(usd1!.decimals, 6);
 		assert.equal(usdc!.decimals, 6);
+		assert.equal(one!.decimals, 6);
+		assert.equal(one!.mint, "GMvCfcZg8YvkkQmwDaAzCtHDrrEtgE74nQpQ7xNabonk");
 	});
 });
