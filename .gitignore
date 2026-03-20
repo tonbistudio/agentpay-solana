@@ -15,8 +15,12 @@ Thumbs.db
 # IDE
 .idea/
 .vscode/
+.claude/
 *.swp
 *.swo
+
+# Reference
+_evm_reference/
 
 # AgentPay
 .solpay/

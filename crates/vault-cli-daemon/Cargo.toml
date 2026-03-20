@@ -25,3 +25,6 @@ tracing-subscriber.workspace = true
 rpassword.workspace = true
 serde_json.workspace = true
 bs58.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

@@ -64,10 +64,16 @@ pub enum AgentError {
     DaemonError(String),
     #[error("transport error: {0}")]
     TransportError(String),
+    #[error("serialization error: {0}")]
+    SerializationError(String),
 }
 
+// ---------------------------------------------------------------------------
+// InMemoryAgent — talks directly to an InMemoryDaemon (testing / embedding)
+// ---------------------------------------------------------------------------
+
 /// In-memory agent implementation that talks directly to an InMemoryDaemon.
-/// Useful for testing.
+/// Useful for testing and embedded usage.
 pub struct InMemoryAgent {
     daemon: std::sync::Arc<tokio::sync::Mutex<vault_daemon::InMemoryDaemon>>,
     agent_key_id: Uuid,
@@ -130,7 +136,6 @@ impl AgentOperations for InMemoryAgent {
             to: to.clone(),
             lamports,
         };
-        // In a real implementation, the message would be the serialized transaction
         let message = serde_json::to_vec(&action).unwrap_or_default();
         self.sign_action(action, &message, cluster).await
     }
@@ -167,6 +172,222 @@ impl AgentOperations for InMemoryAgent {
             description,
         };
         self.sign_action(action, &serialized_message, cluster).await
+    }
+}
+
+// ---------------------------------------------------------------------------
+// SocketAgent — talks to the daemon over Unix domain socket IPC
+// ---------------------------------------------------------------------------
+
+/// Agent implementation that communicates with the daemon via Unix domain socket.
+///
+/// This is the production transport used by the CLI binaries. It obtains a lease
+/// from the daemon, then sends signing requests over the socket.
+pub struct SocketAgent {
+    client: vault_transport_unix::client::DaemonClient,
+    agent_key_id: Uuid,
+    /// Cached lease token. Lazily obtained on first request.
+    lease_token: tokio::sync::Mutex<Option<String>>,
+}
+
+impl SocketAgent {
+    /// Create a new socket agent.
+    pub fn new(socket_path: String, agent_key_id: Uuid) -> Self {
+        Self {
+            client: vault_transport_unix::client::DaemonClient::new(socket_path),
+            agent_key_id,
+            lease_token: tokio::sync::Mutex::new(None),
+        }
+    }
+
+    /// Obtain or reuse a lease token from the daemon.
+    async fn ensure_lease(&self) -> AgentResult<String> {
+        let mut lease = self.lease_token.lock().await;
+        if let Some(token) = lease.as_ref() {
+            return Ok(token.clone());
+        }
+
+        let request = vault_transport_unix::protocol::DaemonRequest::IssueLease {
+            agent_key_id: self.agent_key_id,
+        };
+        let response = self.client.request(request).await.map_err(|e| {
+            AgentError::TransportError(format!("failed to obtain lease: {e}"))
+        })?;
+
+        match response {
+            vault_transport_unix::protocol::DaemonResponse::Ok { data } => {
+                let token = data
+                    .get("lease_token")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| {
+                        AgentError::DaemonError("lease response missing lease_token".to_string())
+                    })?
+                    .to_string();
+                *lease = Some(token.clone());
+                Ok(token)
+            }
+            vault_transport_unix::protocol::DaemonResponse::Error { message } => {
+                Err(AgentError::DaemonError(format!("lease failed: {message}")))
+            }
+        }
+    }
+
+    /// Send a sign request to the daemon and parse the response.
+    async fn sign_via_socket(
+        &self,
+        action: SolanaAction,
+        message: &[u8],
+        cluster: &str,
+    ) -> AgentResult<SignResponse> {
+        let lease_token = self.ensure_lease().await?;
+
+        let request = vault_transport_unix::protocol::DaemonRequest::SignForAgent {
+            lease_token,
+            agent_key_id: self.agent_key_id,
+            action: action.clone(),
+            message: message.to_vec(),
+            cluster: cluster.to_string(),
+        };
+
+        let response = self.client.request(request).await.map_err(|e| {
+            AgentError::TransportError(format!("sign request failed: {e}"))
+        })?;
+
+        match response {
+            vault_transport_unix::protocol::DaemonResponse::Ok { data } => {
+                let status = data
+                    .get("status")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unknown");
+
+                match status {
+                    "signed" => {
+                        let sig_str = data
+                            .get("signature")
+                            .and_then(|v| v.as_str())
+                            .ok_or_else(|| {
+                                AgentError::DaemonError(
+                                    "signed response missing signature".to_string(),
+                                )
+                            })?;
+                        let sig_bytes = bs58::decode(sig_str).into_vec().map_err(|e| {
+                            AgentError::DaemonError(format!(
+                                "failed to decode signature: {e}"
+                            ))
+                        })?;
+                        let signature = VaultSignature::from_slice(&sig_bytes)
+                            .map_err(|e| AgentError::DaemonError(format!("invalid signature: {e}")))?;
+                        Ok(SignResponse::Signed {
+                            signature,
+                            action,
+                        })
+                    }
+                    "manual_approval_required" => {
+                        let approval_id_str = data
+                            .get("approval_id")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        let approval_id =
+                            Uuid::parse_str(approval_id_str).unwrap_or_else(|_| Uuid::new_v4());
+                        let decision = data
+                            .get("decision")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("manual approval required")
+                            .to_string();
+                        Ok(SignResponse::ManualApprovalRequired {
+                            approval_id,
+                            description: decision,
+                        })
+                    }
+                    "denied" => {
+                        let reasons = data
+                            .get("reasons")
+                            .and_then(|v| v.as_array())
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(|v| v.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join("; ")
+                            })
+                            .unwrap_or_else(|| {
+                                data.get("decision")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("denied")
+                                    .to_string()
+                            });
+                        Ok(SignResponse::Denied { reason: reasons })
+                    }
+                    other => Err(AgentError::DaemonError(format!(
+                        "unexpected sign status: {other}"
+                    ))),
+                }
+            }
+            vault_transport_unix::protocol::DaemonResponse::Error { message } => {
+                Err(AgentError::DaemonError(message))
+            }
+        }
+    }
+
+    /// Invalidate the cached lease, forcing re-acquisition on next request.
+    pub async fn invalidate_lease(&self) {
+        let mut lease = self.lease_token.lock().await;
+        *lease = None;
+    }
+}
+
+#[async_trait::async_trait]
+impl AgentOperations for SocketAgent {
+    async fn transfer_native(
+        &self,
+        to: &SolanaAddress,
+        lamports: u64,
+        cluster: &str,
+    ) -> AgentResult<SignResponse> {
+        let action = SolanaAction::NativeTransfer {
+            to: to.clone(),
+            lamports,
+        };
+        let message = serde_json::to_vec(&action).map_err(|e| {
+            AgentError::SerializationError(format!("failed to serialize action: {e}"))
+        })?;
+        self.sign_via_socket(action, &message, cluster).await
+    }
+
+    async fn transfer_spl(
+        &self,
+        mint: &SolanaAddress,
+        to: &SolanaAddress,
+        amount: u64,
+        decimals: u8,
+        create_ata: bool,
+        cluster: &str,
+    ) -> AgentResult<SignResponse> {
+        let action = SolanaAction::SplTransfer {
+            mint: mint.clone(),
+            to: to.clone(),
+            amount,
+            decimals,
+            create_ata,
+        };
+        let message = serde_json::to_vec(&action).map_err(|e| {
+            AgentError::SerializationError(format!("failed to serialize action: {e}"))
+        })?;
+        self.sign_via_socket(action, &message, cluster).await
+    }
+
+    async fn broadcast_tx(
+        &self,
+        serialized_message: Vec<u8>,
+        cluster: &str,
+        description: Option<String>,
+    ) -> AgentResult<SignResponse> {
+        let action = SolanaAction::BroadcastTx {
+            serialized_message: serialized_message.clone(),
+            cluster: cluster.to_string(),
+            description,
+        };
+        self.sign_via_socket(action, &serialized_message, cluster)
+            .await
     }
 }
 
@@ -230,5 +451,35 @@ mod tests {
             .unwrap();
 
         assert!(matches!(result, SignResponse::Denied { .. }));
+    }
+
+    #[tokio::test]
+    async fn agent_transfer_spl() {
+        let (daemon, agent_id, address) = setup_test_env().await;
+        let agent = InMemoryAgent::new(daemon.clone(), agent_id);
+
+        // SPL transfer with no SPL policies configured should be denied
+        let mint = SolanaAddress::new("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v").unwrap();
+        let result = agent
+            .transfer_spl(&mint, &address, 1_000_000, 6, false, "devnet")
+            .await
+            .unwrap();
+
+        assert!(matches!(result, SignResponse::Denied { .. }));
+    }
+
+    #[tokio::test]
+    async fn agent_broadcast_tx() {
+        let (daemon, agent_id, _) = setup_test_env().await;
+        let agent = InMemoryAgent::new(daemon.clone(), agent_id);
+
+        let result = agent
+            .broadcast_tx(vec![1, 2, 3, 4], "devnet", Some("test tx".to_string()))
+            .await
+            .unwrap();
+
+        // BroadcastTx with no asset returns Allow (no asset-specific policies apply,
+        // but the action passes all non-asset checks like DailyMaxTxCount).
+        assert!(matches!(result, SignResponse::Signed { .. }));
     }
 }

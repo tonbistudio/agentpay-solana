@@ -1,6 +1,7 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use anyhow::{bail, Context, Result};
 use clap::Parser;
 use tokio::sync::Mutex;
 
@@ -12,12 +13,39 @@ use vault_transport_unix::protocol::{DaemonRequest, DaemonResponse};
 #[command(name = "solpay-daemon", version, about = "AgentPay Solana vault daemon")]
 struct Cli {
     /// Path to the vault state file.
-    #[arg(long, default_value = "~/.solpay/vault.enc")]
-    state_path: String,
+    #[arg(
+        long,
+        env = "SOLPAY_STATE_FILE",
+        value_name = "PATH",
+        help = "Encrypted vault state file (default: ~/.solpay/vault.enc)"
+    )]
+    state_path: Option<String>,
 
     /// Path to the Unix domain socket.
-    #[arg(long, default_value = "~/.solpay/daemon.sock")]
-    socket_path: String,
+    #[arg(
+        long,
+        env = "SOLPAY_DAEMON_SOCKET",
+        value_name = "PATH",
+        help = "Daemon unix socket path (default: ~/.solpay/daemon.sock)"
+    )]
+    socket_path: Option<String>,
+
+    /// Path to the PID file.
+    #[arg(
+        long,
+        env = "SOLPAY_PID_FILE",
+        value_name = "PATH",
+        help = "PID file path (default: ~/.solpay/daemon.pid)"
+    )]
+    pid_file: Option<String>,
+
+    /// Read vault password from stdin (trailing newlines are trimmed).
+    #[arg(long, default_value_t = false)]
+    vault_password_stdin: bool,
+
+    /// Do not prompt for password; require --vault-password-stdin.
+    #[arg(long, default_value_t = false)]
+    non_interactive: bool,
 
     /// Run in foreground (don't daemonize).
     #[arg(long)]
@@ -26,6 +54,15 @@ struct Cli {
     /// Verbose logging.
     #[arg(short, long)]
     verbose: bool,
+
+    /// Log file path (in addition to stderr).
+    #[arg(
+        long,
+        env = "SOLPAY_LOG_FILE",
+        value_name = "PATH",
+        help = "Write logs to file"
+    )]
+    log_file: Option<String>,
 }
 
 /// Expand a leading `~` to the user's home directory.
@@ -40,9 +77,140 @@ fn expand_tilde(path: &str) -> String {
     }
 }
 
+fn solpay_home_dir() -> Result<PathBuf> {
+    if let Some(path) = std::env::var_os("SOLPAY_HOME") {
+        let candidate = PathBuf::from(path);
+        if candidate.as_os_str().is_empty() {
+            bail!("SOLPAY_HOME must not be empty");
+        }
+        return Ok(candidate);
+    }
+
+    let home = std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .context("HOME is not set; use SOLPAY_HOME to choose config directory")?;
+    Ok(PathBuf::from(home).join(".solpay"))
+}
+
+fn resolve_state_path(cli_value: Option<&str>) -> Result<String> {
+    match cli_value {
+        Some(path) => Ok(expand_tilde(path)),
+        None => {
+            let home = solpay_home_dir()?;
+            Ok(home.join("vault.enc").to_string_lossy().to_string())
+        }
+    }
+}
+
+fn resolve_socket_path(cli_value: Option<&str>) -> Result<String> {
+    match cli_value {
+        Some(path) => Ok(expand_tilde(path)),
+        None => {
+            let home = solpay_home_dir()?;
+            Ok(home.join("daemon.sock").to_string_lossy().to_string())
+        }
+    }
+}
+
+fn resolve_pid_path(cli_value: Option<&str>) -> Result<String> {
+    match cli_value {
+        Some(path) => Ok(expand_tilde(path)),
+        None => {
+            let home = solpay_home_dir()?;
+            Ok(home.join("daemon.pid").to_string_lossy().to_string())
+        }
+    }
+}
+
+fn resolve_vault_password(from_stdin: bool, non_interactive: bool) -> Result<String> {
+    if from_stdin {
+        let mut buf = String::new();
+        use std::io::Read;
+        std::io::stdin()
+            .read_to_string(&mut buf)
+            .context("failed to read vault password from stdin")?;
+        let trimmed = buf.trim_end_matches(['\r', '\n']).to_string();
+        if trimmed.trim().is_empty() {
+            bail!("vault password from stdin must not be empty or whitespace");
+        }
+        return Ok(trimmed);
+    }
+
+    if non_interactive {
+        bail!("vault password required in non-interactive mode; use --vault-password-stdin");
+    }
+
+    rpassword::prompt_password("Vault password: ").context("failed to read password input")
+}
+
+/// Write the current process PID to a file. Removed on drop.
+struct PidFile {
+    path: PathBuf,
+}
+
+impl PidFile {
+    fn create(path: &str) -> Result<Self> {
+        let path = PathBuf::from(path);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("failed to create PID file directory: {}", parent.display()))?;
+        }
+
+        let pid = std::process::id();
+        std::fs::write(&path, pid.to_string())
+            .with_context(|| format!("failed to write PID file: {}", path.display()))?;
+
+        tracing::info!("wrote PID {} to {}", pid, path.display());
+        Ok(Self { path })
+    }
+}
+
+impl Drop for PidFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+        tracing::debug!("removed PID file {}", self.path.display());
+    }
+}
+
+/// Acquire an exclusive lock on the state file to prevent multiple daemons.
+#[cfg(unix)]
+fn acquire_state_lock(state_path: &str) -> Result<std::fs::File> {
+    let lock_path = format!("{state_path}.lock");
+    if let Some(parent) = Path::new(&lock_path).parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .open(&lock_path)
+        .with_context(|| format!("failed to open state lock file: {lock_path}"))?;
+
+    use std::os::fd::AsRawFd;
+    // SAFETY: valid fd for advisory lock in-process lifetime.
+    unsafe {
+        if libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) != 0 {
+            bail!(
+                "another daemon instance appears to be running (could not lock {})",
+                lock_path
+            );
+        }
+    }
+
+    tracing::debug!("acquired state lock: {lock_path}");
+    Ok(file)
+}
+
+#[cfg(not(unix))]
+fn acquire_state_lock(_state_path: &str) -> Result<()> {
+    Ok(())
+}
+
 fn main() {
     let cli = Cli::parse();
 
+    // Initialize logging
     if cli.verbose {
         tracing_subscriber::fmt()
             .with_max_level(tracing::Level::DEBUG)
@@ -53,8 +221,30 @@ fn main() {
             .init();
     }
 
-    let state_path = expand_tilde(&cli.state_path);
-    let socket_path = expand_tilde(&cli.socket_path);
+    if let Err(e) = run(cli) {
+        eprintln!("fatal: {e}");
+        std::process::exit(1);
+    }
+}
+
+fn run(cli: Cli) -> Result<()> {
+    let state_path = resolve_state_path(cli.state_path.as_deref())?;
+    let socket_path = resolve_socket_path(cli.socket_path.as_deref())?;
+    let pid_path = resolve_pid_path(cli.pid_file.as_deref())?;
+
+    // Ensure parent directories exist
+    for path in [&state_path, &socket_path] {
+        if let Some(parent) = Path::new(path).parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("failed to create directory for {path}"))?;
+        }
+    }
+
+    // Acquire exclusive lock on state file
+    let _state_lock = acquire_state_lock(&state_path)?;
+
+    // Write PID file
+    let _pid_file = PidFile::create(&pid_path)?;
 
     tracing::info!(
         "solpay-daemon starting (state: {}, socket: {})",
@@ -71,46 +261,106 @@ fn main() {
 
     let mut daemon = InMemoryDaemon::new(config);
 
-    // If a state file already exists, prompt for password and authenticate
+    // If a state file already exists, authenticate
     if Path::new(&state_path).exists() {
         tracing::info!("existing vault state found, authentication required");
-        let password = rpassword::prompt_password("Vault password: ")
-            .expect("failed to read password");
+        let password = resolve_vault_password(cli.vault_password_stdin, cli.non_interactive)?;
         match daemon.authenticate(password.as_bytes()) {
             Ok(session) => {
-                tracing::info!("authenticated successfully (session expires at {})", session.expires_at);
+                tracing::info!(
+                    "authenticated successfully (session expires at {})",
+                    session.expires_at
+                );
             }
             Err(e) => {
-                eprintln!("authentication failed: {e}");
-                std::process::exit(1);
+                bail!("authentication failed: {e}");
             }
         }
     } else {
-        tracing::info!("no existing vault state — daemon will await Setup request");
+        tracing::info!("no existing vault state -- daemon will await Setup request");
     }
 
     let daemon = Arc::new(Mutex::new(daemon));
 
     // Start the tokio runtime and serve
-    let rt = tokio::runtime::Runtime::new().expect("failed to create tokio runtime");
+    let rt = tokio::runtime::Runtime::new().context("failed to create tokio runtime")?;
     rt.block_on(async {
         let daemon = Arc::clone(&daemon);
-        let state_path = state_path.clone();
-        let result = vault_transport_unix::server::serve(&socket_path, move |request| {
-            let daemon = Arc::clone(&daemon);
-            let state_path = state_path.clone();
-            async move { handle_request(daemon, &state_path, request).await }
-        })
-        .await;
+        let state_path_clone = state_path.clone();
 
-        match result {
-            Ok(()) => tracing::info!("daemon server shut down"),
-            Err(e) => {
-                eprintln!("daemon server error: {e}");
-                std::process::exit(1);
+        // Set up signal handler for graceful shutdown
+        let shutdown = async {
+            #[cfg(unix)]
+            {
+                use tokio::signal::unix::{signal, SignalKind};
+                let mut sigterm =
+                    signal(SignalKind::terminate()).expect("failed to register SIGTERM handler");
+                let mut sigint =
+                    signal(SignalKind::interrupt()).expect("failed to register SIGINT handler");
+                tokio::select! {
+                    _ = sigterm.recv() => {
+                        tracing::info!("received SIGTERM, shutting down");
+                    }
+                    _ = sigint.recv() => {
+                        tracing::info!("received SIGINT, shutting down");
+                    }
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = tokio::signal::ctrl_c().await;
+                tracing::info!("received Ctrl+C, shutting down");
+            }
+        };
+
+        // Spawn the server
+        let mut server_handle = tokio::spawn({
+            let daemon = Arc::clone(&daemon);
+            let socket_path = socket_path.clone();
+            async move {
+                vault_transport_unix::server::serve(&socket_path, move |request| {
+                    let daemon = Arc::clone(&daemon);
+                    let state_path = state_path_clone.clone();
+                    async move { handle_request(daemon, &state_path, request).await }
+                })
+                .await
+                .map_err(|e| e.to_string())
+            }
+        });
+
+        tracing::info!("daemon listening on {socket_path}");
+        eprintln!("==> daemon listening on {socket_path}");
+        eprintln!("==> press Ctrl+C to stop");
+
+        // Wait for either shutdown signal or server error
+        tokio::select! {
+            _ = shutdown => {
+                tracing::info!("initiating graceful shutdown");
+            }
+            result = &mut server_handle => {
+                match result {
+                    Ok(Ok(())) => tracing::info!("server exited normally"),
+                    Ok(Err(e)) => {
+                        eprintln!("daemon server error: {e}");
+                        std::process::exit(1);
+                    }
+                    Err(e) => {
+                        if !e.is_cancelled() {
+                            eprintln!("daemon task panicked: {e}");
+                            std::process::exit(1);
+                        }
+                    }
+                }
             }
         }
+        server_handle.abort();
+
+        // Clean up socket file
+        let _ = std::fs::remove_file(&socket_path);
+        tracing::info!("daemon shut down cleanly");
     });
+
+    Ok(())
 }
 
 async fn handle_request(
@@ -134,7 +384,7 @@ async fn handle_request(
         DaemonRequest::Setup { password, label } => {
             match daemon.setup(password.as_bytes(), label) {
                 Ok(vault_key) => DaemonResponse::ok(serde_json::json!({
-                    "vault_key_id": vault_key.id,
+                    "vault_key_id": vault_key.id.to_string(),
                     "address": vault_key.address.as_str(),
                 })),
                 Err(e) => DaemonResponse::error(e.to_string()),
@@ -147,7 +397,7 @@ async fn handle_request(
             }
             match daemon.create_agent(label) {
                 Ok(agent) => DaemonResponse::ok(serde_json::json!({
-                    "agent_key_id": agent.id,
+                    "agent_key_id": agent.id.to_string(),
                     "label": agent.label,
                 })),
                 Err(e) => DaemonResponse::error(e.to_string()),
@@ -165,7 +415,7 @@ async fn handle_request(
             }
             match daemon.add_policy(agent_key_id, policy_type, cluster) {
                 Ok(policy) => DaemonResponse::ok(serde_json::json!({
-                    "policy_id": policy.id,
+                    "policy_id": policy.id.to_string(),
                 })),
                 Err(e) => DaemonResponse::error(e.to_string()),
             }
@@ -185,16 +435,19 @@ async fn handle_request(
             if !daemon.validate_admin_token(&session_token) {
                 return DaemonResponse::error("not authenticated");
             }
-            let approvals: Vec<_> = daemon.list_pending_approvals()
+            let approvals: Vec<_> = daemon
+                .list_pending_approvals()
                 .into_iter()
-                .map(|a| serde_json::json!({
-                    "id": a.id,
-                    "agent_key_id": a.agent_key_id,
-                    "description": a.description,
-                    "amount": a.amount.to_string(),
-                    "cluster": a.cluster,
-                    "created_at": a.created_at.to_string(),
-                }))
+                .map(|a| {
+                    serde_json::json!({
+                        "id": a.id.to_string(),
+                        "agent_key_id": a.agent_key_id.to_string(),
+                        "description": a.description,
+                        "amount": a.amount.to_string(),
+                        "cluster": a.cluster,
+                        "created_at": a.created_at.to_string(),
+                    })
+                })
                 .collect();
             DaemonResponse::ok(serde_json::json!({ "approvals": approvals }))
         }
@@ -223,11 +476,6 @@ async fn handle_request(
             if !daemon.validate_admin_token(&session_token) {
                 return DaemonResponse::error("not authenticated");
             }
-            // The protocol's ExportBackup doesn't include a backup password,
-            // and InMemoryDaemon::export_backup requires one. The vault_password
-            // field is pub(crate), so we can't call it from outside the crate.
-            // Instead, return the already-encrypted state file directly. The
-            // caller can decrypt it with their vault password.
             match std::fs::read(state_path) {
                 Ok(data) => {
                     let encoded = bs58::encode(&data).into_string();
@@ -241,20 +489,18 @@ async fn handle_request(
             }
         }
 
-        DaemonRequest::WalletInfo => {
-            match daemon.wallet_address() {
-                Ok(address) => {
-                    let vault_keys = daemon.vault_keys();
-                    let agents = daemon.agent_keys();
-                    DaemonResponse::ok(serde_json::json!({
-                        "address": address.as_str(),
-                        "vault_keys": vault_keys.len(),
-                        "agent_keys": agents.len(),
-                    }))
-                }
-                Err(e) => DaemonResponse::error(e.to_string()),
+        DaemonRequest::WalletInfo => match daemon.wallet_address() {
+            Ok(address) => {
+                let vault_keys = daemon.vault_keys();
+                let agents = daemon.agent_keys();
+                DaemonResponse::ok(serde_json::json!({
+                    "address": address.as_str(),
+                    "vault_keys": vault_keys.len(),
+                    "agent_keys": agents.len(),
+                }))
             }
-        }
+            Err(e) => DaemonResponse::error(e.to_string()),
+        },
 
         DaemonRequest::Status => {
             let initialized = !daemon.vault_keys().is_empty();
@@ -271,15 +517,13 @@ async fn handle_request(
             }))
         }
 
-        DaemonRequest::IssueLease { agent_key_id } => {
-            match daemon.issue_lease(agent_key_id) {
-                Ok(lease) => DaemonResponse::ok(serde_json::json!({
-                    "lease_token": lease.token,
-                    "expires_at": lease.expires_at.to_string(),
-                })),
-                Err(e) => DaemonResponse::error(e.to_string()),
-            }
-        }
+        DaemonRequest::IssueLease { agent_key_id } => match daemon.issue_lease(agent_key_id) {
+            Ok(lease) => DaemonResponse::ok(serde_json::json!({
+                "lease_token": lease.token,
+                "expires_at": lease.expires_at.to_string(),
+            })),
+            Err(e) => DaemonResponse::error(e.to_string()),
+        },
 
         DaemonRequest::SignForAgent {
             lease_token,
@@ -304,14 +548,14 @@ async fn handle_request(
                     "status": "signed",
                     "signature": bs58::encode(&signature.bytes).into_string(),
                     "decision": format!("{:?}", evaluation.decision),
-                    "spend_event_id": spend_event.id,
+                    "spend_event_id": spend_event.id.to_string(),
                 })),
                 SignResult::ManualApprovalRequired {
                     approval_id,
                     evaluation,
                 } => DaemonResponse::ok(serde_json::json!({
                     "status": "manual_approval_required",
-                    "approval_id": approval_id,
+                    "approval_id": approval_id.to_string(),
                     "decision": format!("{:?}", evaluation.decision),
                 })),
                 SignResult::Denied { evaluation } => DaemonResponse::ok(serde_json::json!({

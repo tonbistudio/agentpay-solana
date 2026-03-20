@@ -1,3 +1,5 @@
 pub mod ops;
 
-pub use ops::{AgentOperations, AgentResult};
+pub use ops::{
+    AgentError, AgentOperations, AgentResult, InMemoryAgent, SignResponse, SocketAgent,
+};
