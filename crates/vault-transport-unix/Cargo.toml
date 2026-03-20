@@ -1,0 +1,16 @@
+[package]
+name = "vault-transport-unix"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+vault-domain.workspace = true
+vault-daemon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+bs58.workspace = true
+uuid.workspace = true

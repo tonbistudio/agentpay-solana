@@ -1,0 +1,15 @@
+[package]
+name = "vault-sdk-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+vault-domain.workspace = true
+vault-daemon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+tokio.workspace = true
+async-trait = "0.1"

@@ -1,0 +1,27 @@
+[package]
+name = "vault-cli-daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "solpay-daemon"
+path = "src/main.rs"
+
+[[bin]]
+name = "solpay-system-keychain"
+path = "src/bin/solpay-system-keychain.rs"
+
+[dependencies]
+vault-domain.workspace = true
+vault-daemon.workspace = true
+vault-transport-unix.workspace = true
+vault-signer.workspace = true
+clap.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+rpassword.workspace = true
+serde_json.workspace = true
+bs58.workspace = true

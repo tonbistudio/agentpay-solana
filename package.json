@@ -1,0 +1,42 @@
+{
+  "name": "@agentpay/solana",
+  "version": "0.1.0",
+  "description": "AgentPay SDK for Solana — self-custodial, policy-aware wallet operations for AI agents",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "solpay": "dist/cli.cjs"
+  },
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "turbo run build",
+    "build:ts": "tsup",
+    "build:rust": "node scripts/install-rust-binaries.mjs",
+    "dev": "tsup --watch",
+    "test": "node --test test/**/*.test.ts",
+    "test:rust": "cargo test --workspace",
+    "lint": "biome check .",
+    "lint:fix": "biome check --write .",
+    "typecheck": "tsc --noEmit",
+    "clean": "rm -rf dist .turbo node_modules/.cache"
+  },
+  "dependencies": {
+    "@solana/web3.js": "^1.98.0",
+    "@solana/spl-token": "^0.4.9",
+    "commander": "^12.1.0",
+    "chalk": "^5.3.0"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^1.9.0",
+    "@types/node": "^20.17.0",
+    "tsup": "^8.3.0",
+    "tsx": "^4.19.0",
+    "turbo": "^2.3.0",
+    "typescript": "^5.6.0"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "packageManager": "pnpm@9.14.2"
+}

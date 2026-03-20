@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.agentpay.solpay-daemon</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Users/USERNAME/.solpay/bin/solpay-daemon</string>
+        <string>--foreground</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>/Users/USERNAME/.solpay/logs/daemon.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/USERNAME/.solpay/logs/daemon.err</string>
+</dict>
+</plist>
