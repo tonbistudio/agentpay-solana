@@ -1,3 +1,8 @@
+/**
+ * @deprecated Use status-repair-cli.ts instead. This stub hardcodes
+ * daemonRunning: false and walletInitialized: false. The complete
+ * implementation with real health checks lives in status-repair-cli.ts.
+ */
 import { type Command } from "commander";
 import { loadConfig } from "../../packages/config/src/config.js";
 import { SolanaRpc } from "../../packages/rpc/src/rpc.js";

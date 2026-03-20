@@ -1,7 +1,11 @@
 #[cfg(unix)]
 use tokio::net::UnixListener;
 
+#[cfg(unix)]
+use crate::protocol;
 use crate::protocol::{DaemonRequest, DaemonResponse};
+#[cfg(unix)]
+use tracing::{error, info};
 
 /// Start the Unix socket server. Accepts connections and dispatches requests
 /// to the provided handler function.
@@ -33,44 +37,50 @@ where
         std::fs::set_permissions(socket_path, std::fs::Permissions::from_mode(0o600))?;
     }
 
+    let handler = std::sync::Arc::new(handler);
+
     loop {
         let (stream, _addr) = listener.accept().await?;
-        let (mut reader, mut writer) = stream.into_split();
+        let handler = handler.clone();
 
-        let mut buf = Vec::new();
-        let mut tmp = [0u8; 4096];
+        tokio::spawn(async move {
+            let (mut reader, mut writer) = stream.into_split();
 
-        loop {
-            let n = match reader.read(&mut tmp).await {
-                Ok(0) => break,
-                Ok(n) => n,
-                Err(e) => {
-                    error!("read error: {e}");
-                    break;
-                }
-            };
-            buf.extend_from_slice(&tmp[..n]);
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 4096];
 
-            while let Some((request, consumed)) =
-                protocol::decode_message::<DaemonRequest>(&buf).unwrap_or(None)
-            {
-                buf.drain(..consumed);
-
-                let response = handler(request).await;
-                let encoded = match protocol::encode_message(&response) {
-                    Ok(e) => e,
+            loop {
+                let n = match reader.read(&mut tmp).await {
+                    Ok(0) => break,
+                    Ok(n) => n,
                     Err(e) => {
-                        error!("encode error: {e}");
+                        error!("read error: {e}");
                         break;
                     }
                 };
+                buf.extend_from_slice(&tmp[..n]);
 
-                if let Err(e) = writer.write_all(&encoded).await {
-                    error!("write error: {e}");
-                    break;
+                while let Some((request, consumed)) =
+                    protocol::decode_message::<DaemonRequest>(&buf).unwrap_or(None)
+                {
+                    buf.drain(..consumed);
+
+                    let response = handler(request).await;
+                    let encoded = match protocol::encode_message(&response) {
+                        Ok(e) => e,
+                        Err(e) => {
+                            error!("encode error: {e}");
+                            break;
+                        }
+                    };
+
+                    if let Err(e) = writer.write_all(&encoded).await {
+                        error!("write error: {e}");
+                        break;
+                    }
                 }
             }
-        }
+        });
     }
 }
 

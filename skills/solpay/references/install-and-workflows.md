@@ -15,8 +15,8 @@ pnpm run build:rust
 If the user asks to send money and does not name a cluster or asset, use these defaults:
 
 - cluster: `mainnet`
-- asset: `USDC`
-- token mint: `EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v`
+- asset: `USD1`
+- token mint: `USD1ttGY1N17NEEHLmELoaybftRBUSErhqYiQzvEmuB`
 
 This default removes two unnecessary clarification steps. The agent should still ask for the amount and recipient if those are missing.
 
@@ -108,12 +108,12 @@ Built-in practical examples in the current SDK:
 - `USD1` has built-in token mapping with mint `USD1ttGY1N17NEEHLmELoaybftRBUSErhqYiQzvEmuB` (6 decimals)
 - `USDC` has built-in token mapping with mint `EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v` (6 decimals)
 - `SOL` is the native asset (9 decimals, 1 SOL = 1,000,000,000 lamports)
-- default settlement path for unspecified payments: `USDC` on `mainnet`
+- default settlement path for unspecified payments: `USD1` on `mainnet` (USDC is supported as an alternative)
 
 SOL balance check:
 
 ```bash
-solpay rpc balance \
+solpay balance \
   --address <BASE58_ADDRESS> \
   --rpc-url <RPC_URL> \
   --json
@@ -122,7 +122,7 @@ solpay rpc balance \
 SPL token balance check:
 
 ```bash
-solpay rpc balance \
+solpay balance \
   --address <BASE58_ADDRESS> \
   --token <MINT_ADDRESS> \
   --rpc-url <RPC_URL> \
@@ -131,13 +131,13 @@ solpay rpc balance \
 
 If SOL balance is zero or obviously too low for the requested action, stop and ask the user to fund the wallet first.
 
-For the default `USDC on mainnet` flow:
+For the default `USD1 on mainnet` flow:
 
-- check `USDC` balance for the transfer value
+- check `USD1` balance for the transfer value
 - check `SOL` balance for gas (transaction fees)
-- if both are missing, tell the user to send the requested amount of `USDC` to the wallet on Solana mainnet and add a small amount of `SOL` for transaction fees
+- if both are missing, tell the user to send the requested amount of `USD1` to the wallet on Solana mainnet and add a small amount of `SOL` for transaction fees
 - if only gas is missing, ask for `SOL` only
-- if only token balance is missing, ask for `USDC` only
+- if only token balance is missing, ask for `USD1` only
 
 ## Policy Setup
 

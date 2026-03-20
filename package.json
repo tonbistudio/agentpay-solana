@@ -14,7 +14,7 @@
     "build:ts": "tsup",
     "build:rust": "node scripts/install-rust-binaries.mjs",
     "dev": "tsup --watch",
-    "test": "node --test test/**/*.test.ts",
+    "test": "node --import tsx --test test/**/*.test.ts",
     "test:rust": "cargo test --workspace",
     "lint": "biome check .",
     "lint:fix": "biome check --write .",

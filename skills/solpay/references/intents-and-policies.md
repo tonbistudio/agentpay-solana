@@ -16,7 +16,7 @@
 ## Minimal Clarification
 
 - If cluster is missing, use `mainnet`.
-- If asset is missing for a payment, use `USDC` on `mainnet`.
+- If asset is missing for a payment, use `USD1` on `mainnet` (USDC is supported as an alternative).
 - Only ask for the remaining critical fields:
   - amount
   - recipient (Base58 public key)
@@ -33,7 +33,7 @@
 
 - Native transfer: check SOL balance first.
 - SPL token transfer: check token balance and SOL gas balance.
-- For default `USDC on mainnet`, explain that `USDC` is the payment asset and `SOL` is the gas asset.
+- For the default `USD1 on mainnet`, explain that `USD1` is the payment asset and `SOL` is the gas asset.
 - If funding is missing, stop and ask the user to top up before sending.
 
 ## Policy Logic

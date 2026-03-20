@@ -1,4 +1,5 @@
 use uuid::Uuid;
+use zeroize::Zeroizing;
 use vault_domain::{
     AdminSession, AgentKey, DestinationOverride, Lease, SolanaAddress, SpendingPolicy,
     VaultKey,
@@ -24,7 +25,7 @@ pub struct InMemoryDaemon {
     pub(crate) agent_leases: Vec<Lease>,
     pub(crate) auth_lockout: AuthLockout,
     /// The vault password hash (kept in memory for re-encryption on state changes).
-    vault_password: Option<Vec<u8>>,
+    vault_password: Option<Zeroizing<Vec<u8>>>,
 }
 
 impl InMemoryDaemon {
@@ -69,7 +70,7 @@ impl InMemoryDaemon {
             .map_err(|e| DaemonError::CryptoError(e.to_string()))?;
         self.state.encrypted_secret_key = Some(encrypted_secret);
 
-        self.vault_password = Some(password.to_vec());
+        self.vault_password = Some(Zeroizing::new(password.to_vec()));
         self.persist()?;
 
         Ok(vault_key)
@@ -104,7 +105,7 @@ impl InMemoryDaemon {
 
         self.state = restored;
         self.state.encrypted_secret_key = Some(re_encrypted);
-        self.vault_password = Some(new_password.to_vec());
+        self.vault_password = Some(Zeroizing::new(new_password.to_vec()));
         self.persist()?;
 
         self.state
@@ -137,7 +138,7 @@ impl InMemoryDaemon {
                     .map_err(|e| DaemonError::SignerError(e.to_string()))?;
 
                 self.auth_lockout.record_success();
-                self.vault_password = Some(password.to_vec());
+                self.vault_password = Some(Zeroizing::new(password.to_vec()));
 
                 let session = AdminSession::new(time::Duration::seconds(
                     self.config.admin_session_duration_secs as i64,

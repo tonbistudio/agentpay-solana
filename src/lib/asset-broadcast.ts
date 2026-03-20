@@ -56,18 +56,18 @@ export interface BuiltTransaction {
 export async function buildNativeTransfer(
 	rpc: SolanaRpc,
 	params: NativeTransferParams,
-	priorityFeeLamports?: number,
+	priorityFeeMicroLamports?: number,
 ): Promise<BuiltTransaction> {
 	const fromPubkey = new PublicKey(params.from);
 	const toPubkey = new PublicKey(params.to);
 
 	const instructions: TransactionInstruction[] = [];
 
-	// Optional priority fee
-	if (priorityFeeLamports && priorityFeeLamports > 0) {
+	// Optional priority fee (micro-lamports per compute unit)
+	if (priorityFeeMicroLamports && priorityFeeMicroLamports > 0) {
 		instructions.push(
 			ComputeBudgetProgram.setComputeUnitPrice({
-				microLamports: priorityFeeLamports,
+				microLamports: priorityFeeMicroLamports,
 			}),
 		);
 	}
@@ -87,7 +87,7 @@ export async function buildNativeTransfer(
 export async function buildSplTransfer(
 	rpc: SolanaRpc,
 	params: SplTransferParams,
-	priorityFeeLamports?: number,
+	priorityFeeMicroLamports?: number,
 ): Promise<BuiltTransaction> {
 	const fromPubkey = new PublicKey(params.from);
 	const toPubkey = new PublicKey(params.to);
@@ -98,11 +98,11 @@ export async function buildSplTransfer(
 
 	const instructions: TransactionInstruction[] = [];
 
-	// Optional priority fee
-	if (priorityFeeLamports && priorityFeeLamports > 0) {
+	// Optional priority fee (micro-lamports per compute unit)
+	if (priorityFeeMicroLamports && priorityFeeMicroLamports > 0) {
 		instructions.push(
 			ComputeBudgetProgram.setComputeUnitPrice({
-				microLamports: priorityFeeLamports,
+				microLamports: priorityFeeMicroLamports,
 			}),
 		);
 	}
@@ -163,23 +163,26 @@ async function buildVersionedTransaction(
 	};
 }
 
-/** Auto-detect priority fee from recent transactions. */
+/** Auto-detect priority fee from recent transactions.
+ *  Returns the median recent prioritization fee in micro-lamports per compute unit,
+ *  capped at `capMicroLamports`.
+ */
 export async function detectPriorityFee(
 	rpc: SolanaRpc,
 	accounts: string[],
-	capLamports: number = 100_000,
+	capMicroLamports: number = 100_000,
 ): Promise<number> {
 	try {
 		const fees = await rpc.getRecentPrioritizationFees(accounts);
 		if (fees.length === 0) return 0;
 
-		// Use median of recent fees
+		// Use median of recent fees (already in micro-lamports per compute unit)
 		const sorted = fees
 			.map((f) => f.prioritizationFee)
 			.sort((a, b) => a - b);
 		const median = sorted[Math.floor(sorted.length / 2)];
 
-		return Math.min(median, capLamports);
+		return Math.min(median, capMicroLamports);
 	} catch {
 		return 0;
 	}

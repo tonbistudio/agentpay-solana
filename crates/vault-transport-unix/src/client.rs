@@ -1,3 +1,5 @@
+#[cfg(unix)]
+use crate::protocol;
 use crate::protocol::{DaemonRequest, DaemonResponse};
 
 /// Client for communicating with the daemon over Unix socket.

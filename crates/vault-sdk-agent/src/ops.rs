@@ -471,6 +471,18 @@ mod tests {
     #[tokio::test]
     async fn agent_broadcast_tx() {
         let (daemon, agent_id, _) = setup_test_env().await;
+
+        // Add a DailyMaxTxCount policy so BroadcastTx has an applicable policy
+        {
+            let mut d = daemon.lock().await;
+            d.add_policy(
+                agent_id,
+                PolicyType::DailyMaxTxCount { max_count: 100 },
+                None,
+            )
+            .unwrap();
+        }
+
         let agent = InMemoryAgent::new(daemon.clone(), agent_id);
 
         let result = agent
@@ -478,8 +490,21 @@ mod tests {
             .await
             .unwrap();
 
-        // BroadcastTx with no asset returns Allow (no asset-specific policies apply,
-        // but the action passes all non-asset checks like DailyMaxTxCount).
+        // BroadcastTx with a DailyMaxTxCount policy should be allowed
         assert!(matches!(result, SignResponse::Signed { .. }));
+    }
+
+    #[tokio::test]
+    async fn agent_broadcast_tx_denied_without_applicable_policy() {
+        let (daemon, agent_id, _) = setup_test_env().await;
+        let agent = InMemoryAgent::new(daemon.clone(), agent_id);
+
+        let result = agent
+            .broadcast_tx(vec![1, 2, 3, 4], "devnet", Some("test tx".to_string()))
+            .await
+            .unwrap();
+
+        // BroadcastTx with no applicable policies (no DailyMaxTxCount) should be denied
+        assert!(matches!(result, SignResponse::Denied { .. }));
     }
 }

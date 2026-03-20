@@ -57,11 +57,19 @@ impl PolicyEngine {
             .copied()
             .collect();
 
-        if asset_applicable.is_empty() && asset.is_some() {
-            return PolicyEvaluation::denied(
-                format!("no policies configured for asset {:?}", asset),
-                vec![],
-            );
+        if asset_applicable.is_empty() {
+            if asset.is_some() {
+                return PolicyEvaluation::denied(
+                    format!("no policies configured for asset {:?}", asset),
+                    vec![],
+                );
+            } else {
+                // BroadcastTx and other non-asset actions: no applicable policies at all
+                return PolicyEvaluation::denied(
+                    "no applicable policies for this action".to_string(),
+                    vec![],
+                );
+            }
         }
 
         let mut checks = Vec::new();

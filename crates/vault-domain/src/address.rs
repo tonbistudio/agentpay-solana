@@ -5,8 +5,18 @@ use std::str::FromStr;
 use crate::error::DomainError;
 
 /// A validated Solana address (Base58-encoded Ed25519 public key, 32 bytes).
-#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Hash, Serialize)]
 pub struct SolanaAddress(String);
+
+impl<'de> Deserialize<'de> for SolanaAddress {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = String::deserialize(deserializer)?;
+        SolanaAddress::new(&s).map_err(serde::de::Error::custom)
+    }
+}
 
 impl SolanaAddress {
     /// Validate and create a new SolanaAddress from a Base58 string.

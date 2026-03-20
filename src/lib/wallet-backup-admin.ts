@@ -70,10 +70,9 @@ export async function exportEncryptedWalletBackup(
       env: {
         ...process.env,
       },
+      stdinData: options.vaultPassword,
     },
   );
-
-  // Pass vault password via stdin
   if (result.exitCode !== 0) {
     const errMsg = result.stderr.trim() || result.stdout.trim();
     throw new Error(`vault-cli-admin export-vault-private-key failed: ${errMsg}`);

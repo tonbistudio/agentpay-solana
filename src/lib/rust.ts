@@ -31,21 +31,29 @@ export function findRustBinary(name: string): string | null {
 	return name;
 }
 
+/** Options for spawnRustBinary beyond standard SpawnOptions. */
+export interface SpawnRustBinaryOptions extends SpawnOptions {
+	/** If provided, this string is written to the child's stdin and then stdin is closed. */
+	stdinData?: string;
+}
+
 /** Spawn a Rust binary and capture its output. */
 export async function spawnRustBinary(
 	name: string,
 	args: string[],
-	options?: SpawnOptions,
+	options?: SpawnRustBinaryOptions,
 ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
 	const binPath = findRustBinary(name);
 	if (!binPath) {
 		throw new Error(`Rust binary '${name}' not found. Run 'cargo build' first.`);
 	}
 
+	const { stdinData, ...spawnOpts } = options ?? {};
+
 	return new Promise((resolve, reject) => {
 		const child = spawn(binPath, args, {
 			stdio: ["pipe", "pipe", "pipe"],
-			...options,
+			...spawnOpts,
 		});
 
 		let stdout = "";
@@ -58,6 +66,15 @@ export async function spawnRustBinary(
 		child.stderr?.on("data", (data: Buffer) => {
 			stderr += data.toString();
 		});
+
+		// Write to stdin if data was provided, then close the stream
+		if (stdinData != null && child.stdin) {
+			child.stdin.write(stdinData, () => {
+				child.stdin!.end();
+			});
+		} else if (child.stdin) {
+			child.stdin.end();
+		}
 
 		child.on("error", reject);
 

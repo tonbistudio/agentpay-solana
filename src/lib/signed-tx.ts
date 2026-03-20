@@ -9,7 +9,15 @@ export interface BroadcastResult {
 	explorerUrl: string;
 }
 
-/** Broadcast a signed transaction and confirm it. */
+/**
+ * Broadcast a signed transaction and confirm it.
+ *
+ * Note: If the transaction's blockhash has expired (e.g. due to slow manual
+ * approval), the caller should rebuild the transaction from scratch with fresh
+ * params (blockhash, instructions, priority fee) and re-sign via the daemon.
+ * V0 VersionedTransactions cannot have their blockhash swapped in-place without
+ * access to the original instructions.
+ */
 export async function broadcastSignedTransaction(
 	rpc: SolanaRpc,
 	signedTx: VersionedTransaction,
@@ -25,30 +33,5 @@ export async function broadcastSignedTransaction(
 	return {
 		signature: sig,
 		explorerUrl: explorerBase.replace("{sig}", sig),
-	};
-}
-
-/** Handle blockhash expiry during manual approval.
- *
- * If manual approval takes >60s, the blockhash may expire.
- * This function rebuilds the transaction with a fresh blockhash.
- */
-export async function refreshBlockhash(
-	rpc: SolanaRpc,
-	transaction: VersionedTransaction,
-): Promise<{ transaction: VersionedTransaction; blockhash: string; lastValidBlockHeight: number }> {
-	const { blockhash, lastValidBlockHeight } = await rpc.getRecentBlockhash();
-
-	// Clone the message and update blockhash
-	const message = transaction.message;
-	// For V0 messages, we need to rebuild
-	const serialized = message.serialize();
-
-	// The blockhash is at a fixed offset in the serialized message
-	// This is a simplified approach — in production, rebuild from instructions
-	return {
-		transaction,
-		blockhash,
-		lastValidBlockHeight,
 	};
 }

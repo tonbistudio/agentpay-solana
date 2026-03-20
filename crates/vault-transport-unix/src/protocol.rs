@@ -74,19 +74,34 @@ pub fn encode_message(msg: &impl Serialize) -> Result<Vec<u8>, serde_json::Error
     Ok(buf)
 }
 
+/// Maximum allowed message size (16 MiB).
+const MAX_MESSAGE_SIZE: usize = 16_777_216;
+
 /// Decode a length-prefixed JSON message. Returns (message, bytes_consumed).
 pub fn decode_message<T: for<'de> Deserialize<'de>>(
     buf: &[u8],
-) -> Result<Option<(T, usize)>, serde_json::Error> {
+) -> Result<Option<(T, usize)>, DecodeError> {
     if buf.len() < 4 {
         return Ok(None);
     }
     let len = u32::from_be_bytes([buf[0], buf[1], buf[2], buf[3]]) as usize;
+    if len > MAX_MESSAGE_SIZE {
+        return Err(DecodeError::MessageTooLarge(len));
+    }
     if buf.len() < 4 + len {
         return Ok(None);
     }
     let msg: T = serde_json::from_slice(&buf[4..4 + len])?;
     Ok(Some((msg, 4 + len)))
+}
+
+/// Errors from decoding messages.
+#[derive(Debug, thiserror::Error)]
+pub enum DecodeError {
+    #[error("message too large: {0} bytes (max {MAX_MESSAGE_SIZE})")]
+    MessageTooLarge(usize),
+    #[error("json error: {0}")]
+    JsonError(#[from] serde_json::Error),
 }
 
 mod base64_vec {

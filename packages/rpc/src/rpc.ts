@@ -119,9 +119,16 @@ export class SolanaRpc {
 
 	/** Send and confirm a versioned transaction. */
 	async sendAndConfirmTransaction(tx: VersionedTransaction): Promise<string> {
+		// Extract the blockhash from the transaction's own message so we confirm
+		// against the same blockhash that was used to build the transaction,
+		// rather than fetching a new (possibly different) one.
+		const blockhash = tx.message.recentBlockhash;
+		const { lastValidBlockHeight } = await this.connection.getLatestBlockhash({
+			commitment: "confirmed",
+		});
+
 		const rawTx = tx.serialize();
 		const sig = await this.sendRawTransaction(rawTx);
-		const { blockhash, lastValidBlockHeight } = await this.getRecentBlockhash();
 		await this.confirmTransaction(sig, blockhash, lastValidBlockHeight);
 		return sig;
 	}
